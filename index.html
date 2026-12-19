@@ -2811,7 +2811,8 @@ self.onmessage = async function(e) {
             const s = btn.dataset.delSec, id = btn.dataset.delCustom;
             customPages[s] = customPages[s].filter(x => x.id !== id);
             saveCustomPages(); refreshAdminList(); renderBook();
-            showToast('Custom page removed');
+            pushCloudConfig();
+            showToast('Custom page removed & synced!');
           });
         });
       }
@@ -3267,7 +3268,15 @@ self.onmessage = async function(e) {
       } catch (e) {}
 
       function applyFavicon(dataUrl) {
-        if (el.siteFavicon) el.siteFavicon.href = dataUrl || '';
+        const old = document.getElementById('siteFavicon');
+        if (old && old.parentNode) old.parentNode.removeChild(old);
+        const link = document.createElement('link');
+        link.id = 'siteFavicon';
+        link.rel = 'icon';
+        link.type = (dataUrl && dataUrl.startsWith('data:image/jpeg')) ? 'image/jpeg' : 'image/png';
+        link.href = dataUrl || '';
+        document.head.appendChild(link);
+        el.siteFavicon = link;
       }
       if (savedFaviconDataUrl) applyFavicon(savedFaviconDataUrl);
 
@@ -3333,13 +3342,13 @@ self.onmessage = async function(e) {
         let outUrl = cropState.src;
         try {
           const canvas = document.createElement('canvas');
-          canvas.width = 128; canvas.height = 128;
+          canvas.width = 96; canvas.height = 96;
           const ctx = canvas.getContext('2d');
-          ctx.beginPath(); ctx.arc(64, 64, 64, 0, Math.PI * 2); ctx.clip();
+          ctx.beginPath(); ctx.arc(48, 48, 48, 0, Math.PI * 2); ctx.clip();
           const img = el.favCropImg;
           const displayW = parseFloat(img.style.width) * cropState.zoom;
           const displayH = parseFloat(img.style.height) * cropState.zoom;
-          const ratio = 128 / 150;
+          const ratio = 96 / 150;
           const dx = (75 + cropState.x - displayW / 2) * ratio;
           const dy = (75 + cropState.y - displayH / 2) * ratio;
           ctx.drawImage(img, dx, dy, displayW * ratio, displayH * ratio);
@@ -3381,9 +3390,9 @@ self.onmessage = async function(e) {
         updateSyncBadge('Syncing...', false);
         try {
           const payload = {
-            customPages,
-            favicon: savedFaviconDataUrl,
-            adminPin,
+            customPagesJson: JSON.stringify(customPages),
+            favicon: savedFaviconDataUrl || '',
+            adminPin: String(adminPin || '2202'),
             updatedAt: Date.now()
           };
           const res = await fetch(firebaseUrl + '/sajeeb_run_config.json', {
@@ -3391,42 +3400,89 @@ self.onmessage = async function(e) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload)
           });
-          if (!res.ok) throw new Error('HTTP ' + res.status);
-          updateSyncBadge('Synced to all devices ✓', true);
+          if (!res.ok) {
+            const errText = res.status === 401 || res.status === 403
+              ? 'Permission denied (Check Firebase Rules)'
+              : 'Sync Error HTTP ' + res.status;
+            updateSyncBadge(errText, false);
+            showToast('⚠ ' + errText);
+            return false;
+          }
+          updateSyncBadge('Synced to ALL devices ✓', true);
+          return true;
         } catch (e) {
-          updateSyncBadge('Saved locally', false);
+          updateSyncBadge('Network / Sync error', false);
+          showToast('⚠ Cloud sync failed: ' + (e.message || 'offline'));
+          return false;
         }
       }
 
       async function pullCloudConfig() {
         if (!firebaseUrl) { updateSyncBadge('Saved locally', false); return; }
         try {
-          const res = await fetch(firebaseUrl + '/sajeeb_run_config.json');
-          if (!res.ok) return;
-          const data = await res.json();
-          if (data && typeof data === 'object') {
-            if (data.customPages && Array.isArray(data.customPages.html) && Array.isArray(data.customPages.c)) {
-              customPages = data.customPages;
-              saveCustomPages();
+          const url = firebaseUrl + '/sajeeb_run_config.json?t=' + Date.now();
+          const res = await fetch(url, { cache: 'no-store' });
+          if (!res.ok) {
+            if (res.status === 401 || res.status === 403) {
+              updateSyncBadge('Permission denied (Rules)', false);
             }
-            if (typeof data.favicon === 'string') {
-              savedFaviconDataUrl = data.favicon;
-              applyFavicon(savedFaviconDataUrl);
-              try { localStorage.setItem(FAV_KEY, savedFaviconDataUrl); } catch (e) {}
-            }
-            if (typeof data.adminPin === 'string' && data.adminPin.trim().length >= 4) {
-              adminPin = data.adminPin.trim();
-              try { localStorage.setItem(ADMIN_PIN_KEY, adminPin); } catch (e) {}
-            }
-            updateSyncBadge('Synced ✓', true);
-            if (el.bookOverlay.classList.contains('open')) renderBook();
+            return;
           }
+          const data = await res.json();
+          if (!data || typeof data !== 'object') {
+            updateSyncBadge('Cloud ready ✓', true);
+            return;
+          }
+
+          let changed = false;
+          // Parse safe stringified customPagesJson OR fallback to legacy object
+          let remotePages = null;
+          if (typeof data.customPagesJson === 'string') {
+            try { remotePages = JSON.parse(data.customPagesJson); } catch (e) {}
+          } else if (data.customPages && typeof data.customPages === 'object') {
+            remotePages = {
+              html: Array.isArray(data.customPages.html) ? data.customPages.html : Object.values(data.customPages.html || {}),
+              c: Array.isArray(data.customPages.c) ? data.customPages.c : Object.values(data.customPages.c || {})
+            };
+          }
+          if (remotePages && Array.isArray(remotePages.html) && Array.isArray(remotePages.c)) {
+            if (JSON.stringify(remotePages) !== JSON.stringify(customPages)) {
+              customPages = remotePages;
+              saveCustomPages();
+              changed = true;
+            }
+          }
+
+          if (typeof data.favicon === 'string' && data.favicon !== savedFaviconDataUrl) {
+            savedFaviconDataUrl = data.favicon;
+            applyFavicon(savedFaviconDataUrl);
+            try { localStorage.setItem(FAV_KEY, savedFaviconDataUrl); } catch (e) {}
+          }
+
+          if (typeof data.adminPin === 'string' && data.adminPin.trim().length >= 4 && data.adminPin.trim() !== adminPin) {
+            adminPin = data.adminPin.trim();
+            try { localStorage.setItem(ADMIN_PIN_KEY, adminPin); } catch (e) {}
+          }
+
+          updateSyncBadge('Synced to ALL devices ✓', true);
+          if (changed && el.bookOverlay.classList.contains('open')) renderBook();
+          if (changed && adminUnlocked && el.adminOverlay.classList.contains('open')) refreshAdminList();
         } catch (e) {
           updateSyncBadge('Offline', false);
         }
       }
 
-      // Change Admin PIN handler (updates locally + syncs worldwide when CLOUD_SYNC_URL is set)
+      // Auto-sync when opening Book, opening Admin Lock, returning to tab, and every 15s!
+      el.bookBtn.addEventListener('click', () => { if (firebaseUrl) pullCloudConfig(); });
+      el.adminKeyBtn.addEventListener('click', () => { if (firebaseUrl) pullCloudConfig(); });
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && firebaseUrl) pullCloudConfig();
+      });
+      setInterval(() => {
+        if (!document.hidden && firebaseUrl) pullCloudConfig();
+      }, 15000);
+
+            // Change Admin PIN handler (updates locally + syncs worldwide when CLOUD_SYNC_URL is set)
       el.saveAdminPinBtn.addEventListener('click', () => {
         const isBn = bookState.lang === 'bn';
         const p1 = el.newAdminPinInput.value.trim();
