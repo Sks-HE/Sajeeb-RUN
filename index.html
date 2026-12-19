@@ -1372,6 +1372,10 @@ int main() {
           if (parsed && typeof parsed === 'object') {
             state = Object.assign(state, parsed);
             state.files = Object.assign({ ...TEMPLATES }, parsed.files || {});
+            if (typeof state.autoSuggest !== 'boolean') state.autoSuggest = true;
+            if (typeof state.autoBrackets !== 'boolean') state.autoBrackets = true;
+            if (typeof state.syntaxHighlight !== 'boolean') state.syntaxHighlight = true;
+            if (typeof state.autoIndent !== 'boolean') state.autoIndent = true;
           }
         }
       } catch (e) {}
@@ -2539,7 +2543,7 @@ self.onmessage = async function(e) {
       const ADMIN_KEY = 'sajeeb_run_admin_pages_v1';
       const ADMIN_PIN_KEY = 'sajeeb_run_admin_pin_v1';
       // Optional Firebase RTDB URL lives ONLY here in code (never exposed in the Admin Panel UI).
-      const CLOUD_SYNC_URL = '';
+      const CLOUD_SYNC_URL = 'https://honey-65aad-default-rtdb.asia-southeast1.firebasedatabase.app';
       let adminPin = '2202';
       try {
         const storedPin = localStorage.getItem(ADMIN_PIN_KEY);
@@ -3064,15 +3068,22 @@ self.onmessage = async function(e) {
 
       function updateSuggestions() {
         if (!state.autoSuggest) { hideSuggestions(); return; }
-        const pos = el.codeEditor.selectionStart;
-        const val = el.codeEditor.value;
+        const pos = el.codeEditor.selectionStart || 0;
+        const val = el.codeEditor.value || '';
         const before = val.slice(Math.max(0, pos - 30), pos);
-        const m = before.match(/([#A-Za-z_][A-Za-z0-9._-]*)$/);
-        if (!m || m[1].length < 2) { hideSuggestions(); return; }
-        const word = m[1].toLowerCase();
-        suggestWordStart = pos - m[1].length;
+        const m = before.match(/(<?[#A-Za-z_][A-Za-z0-9._-]*)$/);
+        if (!m || m[1].length < 1) { hideSuggestions(); return; }
+        const rawMatch = m[1];
+        const hasAngle = rawMatch.startsWith('<');
+        const word = (hasAngle ? rawMatch.slice(1) : rawMatch).toLowerCase();
+        if (!word) { hideSuggestions(); return; }
+        suggestWordStart = pos - rawMatch.length;
+
         const list = SUGGEST_DICT[state.activeTab] || SUGGEST_DICT.html;
-        const hits = list.filter(x => x[0].toLowerCase().startsWith(word) && x[0].toLowerCase() !== word).slice(0, 7);
+        const hits = list.filter(x => {
+          const kw = x[0].toLowerCase();
+          return kw.startsWith(word) && (hasAngle || kw !== word);
+        }).slice(0, 7);
         if (!hits.length) { hideSuggestions(); return; }
 
         suggestItems = hits;
@@ -3084,17 +3095,32 @@ self.onmessage = async function(e) {
           </button>
         `).join('');
 
-        // Position neatly near bottom-left of editor viewport
+        // Position directly below the current cursor line (works on both laptop & mobile!)
         const rect = el.codeEditor.getBoundingClientRect();
-        el.suggestPopup.style.left = Math.max(12, Math.min(window.innerWidth - 230, rect.left + 44)) + 'px';
-        el.suggestPopup.style.top = Math.max(60, Math.min(window.innerHeight - 230, rect.top + 88)) + 'px';
+        let lineNum = 0;
+        let lastNl = -1;
+        for (let i = 0; i < pos; i++) {
+          if (val.charCodeAt(i) === 10) { lineNum++; lastNl = i; }
+        }
+        const col = pos - lastNl - 1;
+        const lh = getLineHeight();
+        const cursorY = rect.top + 12 + (lineNum + 1) * lh - el.codeEditor.scrollTop;
+        const cursorX = rect.left + 14 + col * (state.fontSize * 0.6) - el.codeEditor.scrollLeft;
+
+        const maxLeft = Math.max(10, window.innerWidth - 235);
+        const maxTop = Math.max(60, window.innerHeight - 210);
+        el.suggestPopup.style.left = Math.max(10, Math.min(maxLeft, cursorX)) + 'px';
+        el.suggestPopup.style.top = Math.max(58, Math.min(maxTop, cursorY + 4)) + 'px';
         el.suggestPopup.classList.add('open');
 
         el.suggestPopup.querySelectorAll('[data-sg-i]').forEach(btn => {
-          btn.addEventListener('mousedown', (ev) => {
+          const pick = (ev) => {
             ev.preventDefault();
+            ev.stopPropagation();
             applySuggestion(suggestItems[parseInt(btn.dataset.sgI, 10)]);
-          });
+          };
+          btn.addEventListener('mousedown', pick);
+          btn.addEventListener('touchstart', pick, { passive: false });
         });
       }
 
