@@ -1098,18 +1098,18 @@
 
         <hr style="border:none;border-top:1px solid var(--border);margin:8px 0;" />
 
-        <!-- Cross-Device Cloud Sync (Firebase Realtime Database REST URL) -->
+        <!-- Change Admin PIN (syncs across all devices via built-in code config) -->
         <div class="admin-field">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-            <label>☁ All-Device Sync (Firebase RTDB URL)</label>
-            <span class="sync-badge" id="cloudSyncBadge">Local only</span>
+            <label>🔒 Change Admin Access PIN</label>
+            <span class="sync-badge" id="cloudSyncBadge">Saved locally</span>
           </div>
-          <input type="url" class="admin-input" id="firebaseUrlInput" placeholder="https://your-project-default-rtdb.firebaseio.com" />
-          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;">
-            <button class="btn btn-run" id="saveCloudBtn" style="flex:1;justify-content:center;">Save &amp; Sync All Devices</button>
-            <button class="btn" id="pullCloudBtn">Refresh Sync</button>
+          <div class="admin-row">
+            <input type="password" inputmode="numeric" class="admin-input" id="newAdminPinInput" placeholder="New PIN (min 4 chars)" />
+            <input type="password" inputmode="numeric" class="admin-input" id="confirmAdminPinInput" placeholder="Confirm new PIN" />
           </div>
-          <div style="font-size:11px;color:var(--text-dim);line-height:1.45;">When set, every Admin page &amp; Tab Logo update automatically syncs across all devices worldwide.</div>
+          <button class="btn btn-run" id="saveAdminPinBtn" style="justify-content:center;margin-top:4px;">Update Admin PIN</button>
+          <div class="admin-error" id="adminPinChangeMsg" style="display:none;"></div>
         </div>
       </div>
     </div>
@@ -1445,9 +1445,10 @@ int main() {
         favZoomText: document.getElementById('favZoomText'),
         favSaveBtn: document.getElementById('favSaveBtn'),
         favClearBtn: document.getElementById('favClearBtn'),
-        firebaseUrlInput: document.getElementById('firebaseUrlInput'),
-        saveCloudBtn: document.getElementById('saveCloudBtn'),
-        pullCloudBtn: document.getElementById('pullCloudBtn'),
+        newAdminPinInput: document.getElementById('newAdminPinInput'),
+        confirmAdminPinInput: document.getElementById('confirmAdminPinInput'),
+        saveAdminPinBtn: document.getElementById('saveAdminPinBtn'),
+        adminPinChangeMsg: document.getElementById('adminPinChangeMsg'),
         cloudSyncBadge: document.getElementById('cloudSyncBadge'),
         previewTitle: document.getElementById('previewTitle'),
         previewFrame: document.getElementById('previewFrame'),
@@ -2536,7 +2537,14 @@ self.onmessage = async function(e) {
       // Complete deep content per page + Admin Insertion (Code: 2202)
       // ============================================================
       const ADMIN_KEY = 'sajeeb_run_admin_pages_v1';
-      const ADMIN_CODE = '2202';
+      const ADMIN_PIN_KEY = 'sajeeb_run_admin_pin_v1';
+      // Optional Firebase RTDB URL lives ONLY here in code (never exposed in the Admin Panel UI).
+      const CLOUD_SYNC_URL = '';
+      let adminPin = '2202';
+      try {
+        const storedPin = localStorage.getItem(ADMIN_PIN_KEY);
+        if (storedPin && storedPin.length >= 4) adminPin = storedPin;
+      } catch (e) {}
       let adminUnlocked = false;
       let customPages = { html: [], c: [] }; // Each item: { insertAt: 1-based, pageObj }
       try {
@@ -2807,7 +2815,7 @@ self.onmessage = async function(e) {
       el.admSection.addEventListener('change', () => { el.admPageNum.value = getSectionTotal(el.admSection.value) + 1; });
       el.adminUnlockBtn.addEventListener('click', () => {
         const isBn = bookState.lang === 'bn';
-        if (el.adminCodeInput.value.trim() === ADMIN_CODE) {
+        if (el.adminCodeInput.value.trim() === adminPin) {
           adminUnlocked = true;
           el.adminLockView.style.display = 'none';
           el.adminPanelView.style.display = 'flex';
@@ -3227,12 +3235,9 @@ self.onmessage = async function(e) {
       // Shown ONLY in Google/browser tab — never inside the page UI!
       // ============================================================
       const FAV_KEY = 'sajeeb_run_favicon_v1';
-      const CLOUD_KEY = 'sajeeb_run_firebase_url_v1';
       let savedFaviconDataUrl = '';
-      let firebaseUrl = '';
       try {
         savedFaviconDataUrl = localStorage.getItem(FAV_KEY) || '';
-        firebaseUrl = localStorage.getItem(CLOUD_KEY) || '';
       } catch (e) {}
 
       function applyFavicon(dataUrl) {
@@ -3334,36 +3339,41 @@ self.onmessage = async function(e) {
       });
 
       // ============================================================
-      // ALL-DEVICE CLOUD SYNC (Firebase Realtime Database REST API)
-      // Syncs Admin Book pages + Browser Tab Logo worldwide
+      // ALL-DEVICE CLOUD SYNC (Configured strictly in code via CLOUD_SYNC_URL)
+      // Syncs Admin Book pages, Tab Logo (Favicon), AND Admin PIN worldwide!
       // ============================================================
+      let firebaseUrl = (typeof CLOUD_SYNC_URL === 'string' ? CLOUD_SYNC_URL : '').trim().replace(/\/+$/, '');
+
       function updateSyncBadge(text, ok) {
+        if (!el.cloudSyncBadge) return;
         el.cloudSyncBadge.textContent = text;
         el.cloudSyncBadge.classList.toggle('ok', Boolean(ok));
       }
-      if (el.firebaseUrlInput) el.firebaseUrlInput.value = firebaseUrl;
 
-      function normalizeFirebaseUrl(u) {
-        return String(u || '').trim().replace(/\/+$/, '');
-      }
       async function pushCloudConfig() {
-        if (!firebaseUrl) { updateSyncBadge('Local only', false); return; }
+        if (!firebaseUrl) { updateSyncBadge('Saved locally', false); return; }
         updateSyncBadge('Syncing...', false);
         try {
-          const payload = { customPages, favicon: savedFaviconDataUrl, updatedAt: Date.now() };
+          const payload = {
+            customPages,
+            favicon: savedFaviconDataUrl,
+            adminPin,
+            updatedAt: Date.now()
+          };
           const res = await fetch(firebaseUrl + '/sajeeb_run_config.json', {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload)
           });
           if (!res.ok) throw new Error('HTTP ' + res.status);
-          updateSyncBadge('Synced ✓', true);
+          updateSyncBadge('Synced to all devices ✓', true);
         } catch (e) {
-          updateSyncBadge('Sync failed', false);
+          updateSyncBadge('Saved locally', false);
         }
       }
+
       async function pullCloudConfig() {
-        if (!firebaseUrl) { updateSyncBadge('Local only', false); return; }
+        if (!firebaseUrl) { updateSyncBadge('Saved locally', false); return; }
         try {
           const res = await fetch(firebaseUrl + '/sajeeb_run_config.json');
           if (!res.ok) return;
@@ -3378,6 +3388,10 @@ self.onmessage = async function(e) {
               applyFavicon(savedFaviconDataUrl);
               try { localStorage.setItem(FAV_KEY, savedFaviconDataUrl); } catch (e) {}
             }
+            if (typeof data.adminPin === 'string' && data.adminPin.trim().length >= 4) {
+              adminPin = data.adminPin.trim();
+              try { localStorage.setItem(ADMIN_PIN_KEY, adminPin); } catch (e) {}
+            }
             updateSyncBadge('Synced ✓', true);
             if (el.bookOverlay.classList.contains('open')) renderBook();
           }
@@ -3386,18 +3400,35 @@ self.onmessage = async function(e) {
         }
       }
 
-      el.saveCloudBtn.addEventListener('click', () => {
-        const u = normalizeFirebaseUrl(el.firebaseUrlInput.value);
-        firebaseUrl = u;
-        try { localStorage.setItem(CLOUD_KEY, u); } catch (e) {}
-        if (!u) { updateSyncBadge('Local only', false); showToast('Cloud sync disabled'); return; }
-        pushCloudConfig().then(() => showToast('Saved & synced to all devices!'));
-      });
-      el.pullCloudBtn.addEventListener('click', () => {
-        pullCloudConfig().then(() => showToast('Refreshed from cloud!'));
+      // Change Admin PIN handler (updates locally + syncs worldwide when CLOUD_SYNC_URL is set)
+      el.saveAdminPinBtn.addEventListener('click', () => {
+        const isBn = bookState.lang === 'bn';
+        const p1 = el.newAdminPinInput.value.trim();
+        const p2 = el.confirmAdminPinInput.value.trim();
+        if (p1.length < 4) {
+          el.adminPinChangeMsg.style.color = 'var(--rose)';
+          el.adminPinChangeMsg.textContent = isBn ? 'পিন কমপক্ষে ৪ অক্ষরের হতে হবে!' : 'PIN must be at least 4 characters.';
+          el.adminPinChangeMsg.style.display = 'block';
+          return;
+        }
+        if (p1 !== p2) {
+          el.adminPinChangeMsg.style.color = 'var(--rose)';
+          el.adminPinChangeMsg.textContent = isBn ? 'দুইটি পিন মিলেনি!' : 'Both PIN fields must match.';
+          el.adminPinChangeMsg.style.display = 'block';
+          return;
+        }
+        adminPin = p1;
+        try { localStorage.setItem(ADMIN_PIN_KEY, adminPin); } catch (e) {}
+        el.newAdminPinInput.value = '';
+        el.confirmAdminPinInput.value = '';
+        el.adminPinChangeMsg.style.color = 'var(--emerald)';
+        el.adminPinChangeMsg.textContent = isBn ? '✓ অ্যাডমিন পিন সফলভাবে পরিবর্তন হয়েছে!' : '✓ Admin PIN updated successfully!';
+        el.adminPinChangeMsg.style.display = 'block';
+        pushCloudConfig();
+        showToast(isBn ? 'অ্যাডমিন পিন আপডেট হয়েছে!' : 'Admin PIN updated!');
       });
 
-      // Hook Admin page add/delete to auto-push to cloud when configured
+            // Hook Admin page add/delete to auto-push to cloud when configured
       el.admSavePageBtn.addEventListener('click', () => { setTimeout(pushCloudConfig, 80); });
 
       // Close Settings on Escape / Mobile Back
